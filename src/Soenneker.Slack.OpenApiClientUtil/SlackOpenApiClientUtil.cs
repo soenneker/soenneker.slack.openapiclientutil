@@ -5,7 +5,7 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Kiota.Abstractions.Authentication;
 using Microsoft.Kiota.Http.HttpClientLibrary;
-using Soenneker.Dictionaries.Singletons;
+using Soenneker.Dictionaries.SingletonKeys;
 using Soenneker.Extensions.Configuration;
 using Soenneker.Extensions.ValueTask;
 using Soenneker.Slack.HttpClients.Abstract;
@@ -17,8 +17,8 @@ namespace Soenneker.Slack.OpenApiClientUtil;
 /// <inheritdoc cref="ISlackOpenApiClientUtil" />
 public sealed class SlackOpenApiClientUtil : ISlackOpenApiClientUtil
 {
-    private volatile string? _lastConnectionKey;
-    private readonly SingletonDictionary<SlackOpenApiClient> _clients;
+    private volatile Tuple<string, string>? _lastBaseUrl;
+    private readonly SingletonKeyDictionary<(string ApiKey, string BaseUrl), SlackOpenApiClient> _clients;
     private readonly ISlackOpenApiHttpClient _httpClientUtil;
     private readonly IConfiguration _configuration;
     private readonly string _baseUrl;
@@ -28,12 +28,12 @@ public sealed class SlackOpenApiClientUtil : ISlackOpenApiClientUtil
         _httpClientUtil = httpClientUtil;
         _configuration = configuration;
         _baseUrl = configuration["Slack:ClientBaseUrl"] ?? "https://slack.com";
-        _clients = new SingletonDictionary<SlackOpenApiClient>(CreateClient);
+        _clients = new SingletonKeyDictionary<(string ApiKey, string BaseUrl), SlackOpenApiClient>(CreateClient);
     }
 
-    private async ValueTask<SlackOpenApiClient> CreateClient(string connectionKey, CancellationToken token)
+    private async ValueTask<SlackOpenApiClient> CreateClient((string ApiKey, string BaseUrl) connectionKey, CancellationToken token)
     {
-        (string apiKey, string baseUrl) = ParseConnectionKey(connectionKey);
+        (string apiKey, string baseUrl) = connectionKey;
         HttpClient httpClient = await _httpClientUtil.Get(apiKey, baseUrl, token).NoSync();
 
         var requestAdapter = new HttpClientRequestAdapter(new AnonymousAuthenticationProvider(), httpClient: httpClient)
@@ -60,40 +60,28 @@ public sealed class SlackOpenApiClientUtil : ISlackOpenApiClientUtil
         ArgumentException.ThrowIfNullOrWhiteSpace(baseUrl);
 
         if (apiKey.Contains('\0'))
-            throw new ArgumentException("A credential cannot contain the connection key separator.", nameof(apiKey));
+            throw new ArgumentException("A credential cannot contain a null character.", nameof(apiKey));
 
-        // Compare against the existing dictionary key before allocating a URI and a new composite string.
-        string? key = _lastConnectionKey;
-        if (key is null || key.Length <= apiKey.Length || key[apiKey.Length] != '\0' ||
-            !key.AsSpan(0, apiKey.Length).SequenceEqual(apiKey) ||
-            !key.AsSpan(apiKey.Length + 1).SequenceEqual(baseUrl.AsSpan().TrimEnd('/')))
+        // Cache only URI normalization. Different credentials for the same endpoint share this work.
+        Tuple<string, string>? url = _lastBaseUrl;
+        if (url == null || url.Item1 != baseUrl)
         {
-            string normalizedBaseUrl = new Uri(baseUrl, UriKind.Absolute).AbsoluteUri.TrimEnd('/');
-            key = CreateConnectionKey(apiKey, normalizedBaseUrl);
-            _lastConnectionKey = key;
+            string normalized = new Uri(baseUrl, UriKind.Absolute).AbsoluteUri.TrimEnd('/');
+            _lastBaseUrl = url = Tuple.Create(baseUrl, normalized);
         }
 
-        return _clients.Get(key, cancellationToken);
-    }
-
-    private static string CreateConnectionKey(string apiKey, string baseUrl) => string.Concat(apiKey, "\0", baseUrl);
-
-    private static (string ApiKey, string BaseUrl) ParseConnectionKey(string connectionKey)
-    {
-        int separatorIndex = connectionKey.IndexOf('\0');
-
-        return (connectionKey[..separatorIndex], connectionKey[(separatorIndex + 1)..]);
+        return _clients.Get((apiKey, url.Item2), cancellationToken);
     }
 
     public void Dispose()
     {
-        _lastConnectionKey = null;
+        _lastBaseUrl = null;
         _clients.Dispose();
     }
 
     public ValueTask DisposeAsync()
     {
-        _lastConnectionKey = null;
+        _lastBaseUrl = null;
         return _clients.DisposeAsync();
     }
 }
