@@ -46,7 +46,7 @@
     </ItemGroup>
 
     <ItemGroup>
-        <PackageReference Include="Soenneker.Slack.HttpClients" Version="11.0.229" />
-        <PackageReference Include="Soenneker.Slack.OpenApiClient" Version="11.0.103" />
+        <PackageReference Include="Soenneker.Slack.HttpClients" Version="11.0.230" />
+        <PackageReference Include="Soenneker.Slack.OpenApiClient" Version="11.0.104" />
     </ItemGroup>
 </Project>
